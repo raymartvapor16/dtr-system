@@ -312,7 +312,11 @@ export function validateAttendanceBatch(params: {
           message: `${dateLabel}: Morning Time In (${entry.amIn}) appears to be in the afternoon. Check AM/PM recognition.`,
         });
       }
-      if (pPmOut.valid && pPmOut.minutesFromMidnight !== null && pPmOut.minutesFromMidnight < 12 * 60) {
+      if (
+        pPmOut.valid &&
+        pPmOut.minutesFromMidnight !== null &&
+        pPmOut.minutesFromMidnight < 12 * 60
+      ) {
         issues.push({
           id: `ampm-pmout-${entry.id}`,
           severity: 'warning',
@@ -325,7 +329,7 @@ export function validateAttendanceBatch(params: {
 
       // Unusual working hour duration
       const calc = calculateWorkedHours(entry.amIn, entry.amOut, entry.pmIn, entry.pmOut);
-      if (hasAnyPunch && calc.totalHours > 14) {
+      if (hasAnyPunch && calc.totalHours > 16) {
         issues.push({
           id: `dur-high-${entry.id}`,
           severity: 'warning',
@@ -379,6 +383,7 @@ export function validateAttendanceBatch(params: {
       ...entry,
       totalHours: isExcluded ? 0 : recalc.totalHours,
       overtimeHours: entry.isManuallyEdited ? entry.overtimeHours : isExcluded ? 0 : recalc.computedOvertime,
+      undertimeMinutes: isExcluded ? 0 : recalc.undertimeMinutes,
       isDuplicateDate,
       isExcluded,
       validationIssues: issues,
@@ -452,8 +457,8 @@ export function buildPayrollValidationReport(params: {
       totalValidRecords++;
     }
 
-    const regHours = Math.min(8, e.totalHours);
-    totalRegularHours += regHours;
+    const recalc = calculateWorkedHours(e.amIn, e.amOut, e.pmIn, e.pmOut);
+    totalRegularHours += recalc.regularHours;
     totalOvertimeHours += e.overtimeHours;
     totalUndertimeMinutes += e.undertimeMinutes;
   }

@@ -279,4 +279,42 @@ describe('Universal DTR Scanner — Embedded SQLite, Layout Analyzer & Validator
     expect(report.totalMissingEntries).toBe(1);
     expect(report.hasUnresolvedErrors).toBe(true);
   });
+
+  it('matches real CSC Form 48 (Oct 1-15 2026): 13 days, 11 mins undertime, no fake early-arrival OT, and 12:00 AM overnight OT', () => {
+    const rows = [
+      { day: 1, amIn: '07:28', amOut: '12:03', pmIn: '12:48', pmOut: '17:00', expectedUt: 0, expectedOt: 0 },
+      { day: 2, amIn: '07:24', amOut: '12:13', pmIn: '12:34', pmOut: '17:02', expectedUt: 0, expectedOt: 0 },
+      { day: 3, amIn: '08:07', amOut: '12:01', pmIn: '12:24', pmOut: '17:00', expectedUt: 7, expectedOt: 0 },
+      // Day 4 Sunday
+      { day: 5, amIn: '07:15', amOut: '12:00', pmIn: '12:28', pmOut: '12:00 AM', expectedUt: 0, expectedOt: 7 },
+      { day: 6, amIn: '07:41', amOut: '12:00', pmIn: '12:33', pmOut: '20:01', expectedUt: 0, expectedOt: 3.02 },
+      { day: 7, amIn: '07:17', amOut: '12:12', pmIn: '12:30', pmOut: '20:00', expectedUt: 0, expectedOt: 3 },
+      { day: 8, amIn: '07:21', amOut: '12:02', pmIn: '12:52', pmOut: '17:00', expectedUt: 0, expectedOt: 0 },
+      { day: 9, amIn: '07:27', amOut: '12:01', pmIn: '12:25', pmOut: '17:07', expectedUt: 0, expectedOt: 0 },
+      { day: 10, amIn: '08:04', amOut: '12:04', pmIn: '12:25', pmOut: '17:02', expectedUt: 4, expectedOt: 0 },
+      // Day 11 Sunday
+      { day: 12, amIn: '07:35', amOut: '12:05', pmIn: '12:34', pmOut: '19:38', expectedUt: 0, expectedOt: 2.63 },
+      { day: 13, amIn: '07:17', amOut: '12:03', pmIn: '12:44', pmOut: '20:00', expectedUt: 0, expectedOt: 3 },
+      { day: 14, amIn: '07:21', amOut: '12:03', pmIn: '12:32', pmOut: '20:00', expectedUt: 0, expectedOt: 3 },
+      { day: 15, amIn: '07:10', amOut: '12:00', pmIn: '12:37', pmOut: '17:01', expectedUt: 0, expectedOt: 0 },
+    ];
+
+    let totalUndertime = 0;
+    let totalRegular = 0;
+    let totalOt = 0;
+
+    for (const r of rows) {
+      const calc = calculateWorkedHours(r.amIn, r.amOut, r.pmIn, r.pmOut);
+      expect(calc.undertimeMinutes).toBe(r.expectedUt);
+      expect(calc.computedOvertime).toBe(r.expectedOt);
+      totalUndertime += calc.undertimeMinutes;
+      totalRegular += calc.regularHours;
+      totalOt += calc.computedOvertime;
+    }
+
+    expect(rows.length).toBe(13);
+    expect(totalUndertime).toBe(11);
+    expect(Math.round(totalRegular * 100) / 100).toBe(103.81);
+    expect(Math.round(totalOt * 100) / 100).toBe(21.65);
+  });
 });

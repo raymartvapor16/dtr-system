@@ -96,7 +96,11 @@ const SEMANTIC_COLUMN_RULES: SemanticRule[] = [
   },
   { key: 'overtime', patterns: [/over[\s_-]*time/i, /^ot$/i, /ot[\s_-]*hrs/i, /ot[\s_-]*hours/i], baseConfidence: 94 },
   { key: 'undertime_hours', patterns: [/under[\s_-]*time.*h/i, /^hours$/i, /^hrs$/i], baseConfidence: 82 },
-  { key: 'undertime_minutes', patterns: [/under[\s_-]*time.*m/i, /^min/i, /^minutes$/i], baseConfidence: 85 },
+  {
+    key: 'undertime_minutes',
+    patterns: [/under[\s_-]*time.*m/i, /^under[\s_-]*time$/i, /^under$/i, /^min/i, /^minutes$/i],
+    baseConfidence: 86,
+  },
   { key: 'total_hours', patterns: [/total[\s_-]*h/i, /worked[\s_-]*h/i, /reg.*hours/i, /duration/i], baseConfidence: 94 },
   { key: 'remarks', patterns: [/remark/i, /note/i, /status/i, /comment/i], baseConfidence: 90 },
 ];
@@ -226,6 +230,20 @@ function extractMetadata(fullText: string): {
     const candidate = nameMatch[1].trim().replace(/\s+/g, ' ');
     if (!/^(for the month|official|regular|day|date|arrival)/i.test(candidate)) {
       employeeName = candidate;
+    }
+  }
+
+  // CSC Form 48 style: employee name appears on the line directly ABOVE "Employee" or "(Name)"
+  if (!employeeName) {
+    const lines = fullText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    for (let i = 1; i < Math.min(lines.length, 12); i++) {
+      if (/^(Employee|\(Name\)|Name)$/i.test(lines[i])) {
+        const prev = lines[i - 1].replace(/[—–_=]+/g, '').trim();
+        if (prev.length >= 4 && /[A-Za-z]{2,}/.test(prev) && !/DAILY TIME RECORD|CSC|CIVIL SERVICE/i.test(prev)) {
+          employeeName = prev;
+          break;
+        }
+      }
     }
   }
 
@@ -455,8 +473,9 @@ function analyzeStructuredTable(args: {
     const hours = calculateWorkedHours(amIn, amOut, pmIn, pmOut);
     const otParsed = parseFloat(otRaw);
     const overtimeHours = !Number.isNaN(otParsed) ? otParsed : hours.computedOvertime;
-    const undertimeMinutes =
+    const explicitUndertime =
       (parseInt(utHoursRaw, 10) || 0) * 60 + (parseInt(utMinRaw, 10) || 0);
+    const undertimeMinutes = explicitUndertime > 0 ? explicitUndertime : hours.undertimeMinutes;
 
     const anyInvalidTime =
       (amInRaw && !pAmIn.valid) ||
@@ -771,6 +790,14 @@ function analyzeSpatialOcrWords(args: {
       pmOut: mergeBoundingBoxes(pmOutWords),
     };
 
+    const utMinWords = bucketWords.get('undertime_minutes') ?? [];
+    const utMinRaw = utMinWords.map((w) => w.text).join(' ').trim();
+    const parsedPrintedUt = parseInt(utMinRaw, 10);
+    const undertimeMinutes =
+      !Number.isNaN(parsedPrintedUt) && parsedPrintedUt > 0
+        ? parsedPrintedUt
+        : hours.undertimeMinutes;
+
     entries.push({
       id: uid('att'),
       batchId,
@@ -783,7 +810,7 @@ function analyzeSpatialOcrWords(args: {
       pmIn: isWeekendLine && !pPmIn.valid ? '' : pmIn,
       pmOut: isWeekendLine && !pPmOut.valid ? '' : pmOut,
       overtimeHours: hours.computedOvertime,
-      undertimeMinutes: 0,
+      undertimeMinutes: isWeekendLine ? 0 : undertimeMinutes,
       totalHours: hours.totalHours,
       confidenceLevel: scoreToConfidenceLevel(rowScore),
       confidenceScore: rowScore,

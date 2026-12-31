@@ -52,16 +52,16 @@ export const PayrollValidationModal: React.FC<PayrollValidationModalProps> = ({
 
         <div className="p-6 space-y-5">
           {/* Required Validation Summary Metrics */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             <MetricCard label="Total Pages Scanned" value={String(report.totalPagesScanned)} />
-            <MetricCard label="Attendance Dates" value={String(report.totalAttendanceDatesDetected)} />
+            <MetricCard label="Days Worked" value={`${report.totalValidRecords + report.totalQuestionableRecords} days`} />
             <MetricCard
               label="Valid Records"
               value={String(report.totalValidRecords)}
               tone="emerald"
             />
             <MetricCard
-              label="Questionable Records"
+              label="Questionable"
               value={String(report.totalQuestionableRecords)}
               tone={report.totalQuestionableRecords > 0 ? 'amber' : 'slate'}
             />
@@ -75,8 +75,14 @@ export const PayrollValidationModal: React.FC<PayrollValidationModalProps> = ({
               value={String(report.totalMissingEntries)}
               tone={report.totalMissingEntries > 0 ? 'red' : 'slate'}
             />
-            <MetricCard label="Total Regular Hours" value={`${report.totalRegularHours.toFixed(2)} hrs`} />
-            <MetricCard label="Total Overtime Hours" value={`${report.totalOvertimeHours.toFixed(2)} hrs`} />
+            <MetricCard label="Regular Hours" value={`${report.totalRegularHours.toFixed(2)} hrs`} />
+            <MetricCard label="Overtime Hours" value={`${report.totalOvertimeHours.toFixed(2)} hrs`} />
+            <MetricCard
+              label="Total Undertime"
+              value={`${report.totalUndertimeMinutes} mins`}
+              tone={report.totalUndertimeMinutes > 0 ? 'amber' : 'slate'}
+            />
+            <MetricCard label="Attendance Dates" value={String(report.totalAttendanceDatesDetected)} />
           </div>
 
           {/* Payroll Computation Breakdown */}

@@ -96,6 +96,28 @@ export const SplitScreenReview: React.FC<SplitScreenReviewProps> = ({
   const totalIssuesCount =
     batchLevelIssues.length + entries.reduce((acc, e) => acc + e.validationIssues.length, 0);
 
+  const liveTotals = useMemo(() => {
+    let daysWorked = 0;
+    let totalHrs = 0;
+    let totalOt = 0;
+    let totalUt = 0;
+    for (const e of entries) {
+      if (e.isExcluded || e.isDuplicateDate) continue;
+      if (e.amIn || e.amOut || e.pmIn || e.pmOut) {
+        daysWorked++;
+        totalHrs += e.totalHours;
+        totalOt += e.overtimeHours;
+        totalUt += e.undertimeMinutes;
+      }
+    }
+    return {
+      daysWorked,
+      totalHrs: Math.round(totalHrs * 100) / 100,
+      totalOt: Math.round(totalOt * 100) / 100,
+      totalUt,
+    };
+  }, [entries]);
+
   const needsManualMapping = currentPage?.detectedColumns.some((c) => c.needsManualMapping);
 
   const selectCellHighlight = (
@@ -534,6 +556,26 @@ export const SplitScreenReview: React.FC<SplitScreenReviewProps> = ({
             </div>
           </div>
 
+          <div className="border-b border-slate-200 bg-blue-50/60 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-4">
+              <span className="font-semibold text-slate-700">
+                Days Worked: <strong className="text-slate-900">{liveTotals.daysWorked} days</strong>
+              </span>
+              <span className="font-semibold text-slate-700">
+                Total Hours: <strong className="text-slate-900">{liveTotals.totalHrs.toFixed(2)} hrs</strong>
+              </span>
+              <span className="font-semibold text-slate-700">
+                Overtime: <strong className="text-emerald-700">{liveTotals.totalOt.toFixed(2)} hrs</strong>
+              </span>
+              <span className="font-semibold text-slate-700">
+                Undertime: <strong className={liveTotals.totalUt > 0 ? 'text-amber-700' : 'text-slate-900'}>{liveTotals.totalUt} mins</strong>
+              </span>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              Schedule: 8:00 AM–12:00 PM &amp; 1:00 PM–5:00 PM
+            </span>
+          </div>
+
           <div className="overflow-x-auto max-h-[68vh]">
             <table className="w-full text-left border-collapse text-xs">
               <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600 uppercase text-[10px] tracking-wider border-b border-slate-200">
@@ -543,7 +585,8 @@ export const SplitScreenReview: React.FC<SplitScreenReviewProps> = ({
                   <th className="py-2 px-1.5">AM Out</th>
                   <th className="py-2 px-1.5">PM In</th>
                   <th className="py-2 px-1.5">PM Out</th>
-                  <th className="py-2 px-1.5 w-14">OT</th>
+                  <th className="py-2 px-1.5 w-14">UT (m)</th>
+                  <th className="py-2 px-1.5 w-14">OT (h)</th>
                   <th className="py-2 px-1.5 text-right">Hrs</th>
                   <th className="py-2 px-2">Confidence</th>
                   <th className="py-2 px-1.5 text-center">Act</th>
@@ -618,6 +661,16 @@ export const SplitScreenReview: React.FC<SplitScreenReviewProps> = ({
                           );
                         })}
 
+                        <td className="py-1.5 px-1 text-center font-mono">
+                          {entry.undertimeMinutes > 0 ? (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-900">
+                              {entry.undertimeMinutes}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">0</span>
+                          )}
+                        </td>
+
                         <td className="py-1.5 px-1">
                           <input
                             type="number"
@@ -655,7 +708,7 @@ export const SplitScreenReview: React.FC<SplitScreenReviewProps> = ({
 
                       {entry.validationIssues.length > 0 && (
                         <tr className={hasError ? 'bg-red-50/90' : 'bg-amber-50/80'}>
-                          <td colSpan={9} className="px-3 py-1.5 text-[11px]">
+                          <td colSpan={10} className="px-3 py-1.5 text-[11px]">
                             <div className="space-y-0.5">
                               {entry.validationIssues.map((iss) => (
                                 <div
@@ -678,7 +731,7 @@ export const SplitScreenReview: React.FC<SplitScreenReviewProps> = ({
 
                 {filteredEntries.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-slate-500">
+                    <td colSpan={10} className="py-10 text-center text-slate-500">
                       No rows match the current filter.
                     </td>
                   </tr>

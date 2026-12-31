@@ -64,6 +64,19 @@ function loadImage(dataUrl: string): Promise<HTMLImageElement> {
 function detectTwoUpLayout(data: Uint8ClampedArray, width: number, height: number): boolean {
   if (width < 200 || height < 200) return false;
 
+  // Estimate paper background luminance (adaptive for shadowed phone photos)
+  let lumSum = 0;
+  let lumCount = 0;
+  for (let y = Math.floor(height * 0.15); y < Math.floor(height * 0.85); y += 8) {
+    for (let x = Math.floor(width * 0.1); x < Math.floor(width * 0.9); x += 8) {
+      const idx = (y * width + x) * 4;
+      lumSum += 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+      lumCount++;
+    }
+  }
+  const paperLum = lumCount > 0 ? lumSum / lumCount : 220;
+  const inkThreshold = Math.max(70, paperLum - 38);
+
   const colDarkCounts = new Float32Array(width);
   const yStart = Math.floor(height * 0.12);
   const yEnd = Math.floor(height * 0.88);
@@ -74,7 +87,7 @@ function detectTwoUpLayout(data: Uint8ClampedArray, width: number, height: numbe
     for (let x = 0; x < width; x++) {
       const idx = rowOffset + x * 4;
       const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-      if (lum < 190) {
+      if (lum < inkThreshold) {
         colDarkCounts[x] += 1;
       }
     }
@@ -86,9 +99,10 @@ function detectTwoUpLayout(data: Uint8ClampedArray, width: number, height: numbe
     colDarkCounts[x] /= norm;
   }
 
-  // Check if there is a clean vertical whitespace gutter around the horizontal center (44%..56%)
-  const gutterStart = Math.floor(width * 0.44);
-  const gutterEnd = Math.floor(width * 0.56);
+  // Check if there is a low-ink vertical gutter around horizontal center (43%..57%)
+  // Allows up to 4% ink to tolerate a vertical dotted perforation line on phone photos
+  const gutterStart = Math.floor(width * 0.43);
+  const gutterEnd = Math.floor(width * 0.57);
   let minWindowAvg = 1;
   const winSize = Math.max(6, Math.floor(width * 0.025));
 
@@ -99,19 +113,18 @@ function detectTwoUpLayout(data: Uint8ClampedArray, width: number, height: numbe
     if (avg < minWindowAvg) minWindowAvg = avg;
   }
 
-  // Also ensure both left half and right half have meaningful ink content (>2.5% average)
+  // Ensure both left half and right half have symmetric ink content
   let leftSum = 0;
   let rightSum = 0;
   const half = Math.floor(width / 2);
-  for (let x = Math.floor(width * 0.06); x < Math.floor(width * 0.44); x++) leftSum += colDarkCounts[x];
-  for (let x = Math.floor(width * 0.56); x < Math.floor(width * 0.94); x++) rightSum += colDarkCounts[x];
+  for (let x = Math.floor(width * 0.06); x < Math.floor(width * 0.43); x++) leftSum += colDarkCounts[x];
+  for (let x = Math.floor(width * 0.57); x < Math.floor(width * 0.94); x++) rightSum += colDarkCounts[x];
 
-  const leftAvg = leftSum / Math.max(1, half * 0.76);
-  const rightAvg = rightSum / Math.max(1, half * 0.76);
+  const leftAvg = leftSum / Math.max(1, half * 0.74);
+  const rightAvg = rightSum / Math.max(1, half * 0.74);
   const ratio = Math.min(leftAvg, rightAvg) / Math.max(0.0001, Math.max(leftAvg, rightAvg));
 
-  // Strong 2-up signature: clear center gutter (<1.2% ink) and symmetric left/right ink density (ratio > 0.65)
-  return minWindowAvg < 0.012 && leftAvg > 0.02 && rightAvg > 0.02 && ratio > 0.65;
+  return minWindowAvg < 0.045 && leftAvg > 0.02 && rightAvg > 0.02 && ratio > 0.65;
 }
 
 /**
