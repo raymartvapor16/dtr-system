@@ -317,4 +317,59 @@ describe('Universal DTR Scanner — Embedded SQLite, Layout Analyzer & Validator
     expect(Math.round(totalRegular * 100) / 100).toBe(103.81);
     expect(Math.round(totalOt * 100) / 100).toBe(21.65);
   });
+
+  it('extracts all 15 rows (13 workdays + 2 Sundays) from real grid-removed Tesseract OCR output of user CSC Form 48 photo', async () => {
+    const templates = await dtrRepository.listTemplates();
+    const realTesseractText = `
+Civil Service Form No.48
+DAILY TIME RECORD
+VAPOR, RAYMART E.
+Employee
+for the month of: 01-15 Oct 2026
+DAY AM PM Under
+Arrival Departure Arrival Departure time
+~ 4 07:28 12:03 12:48 17:00
+— 5 o7:26 12:13 12:36 17:02
+— 3 08:07 12:01 12:26 17:00 7
+6 sunday
+s 07:15 | 12:00 12:28 12:00 AM
+6 07:41 12:00 12:33 20:01
+— 4 @7:17 12:12 12:30 20:00
+~ g 07:21 12:02 12:52 17:00
+© ¢ o7:27 12:01 12:25 17:07
+~ 40 08:04 |12:04 |12:25 |17:02 4
+on sunday
+— 12 07:35 12:05 | 12:36 | 19:38
+© 43 07:17 12:03 12:46 20:00
+— 44 07:21 12:03 12:32 20:00
+~ 35 07:10 |12:00 [12:37 [17:01
+TOTAL: 13days 11mins
+`;
+
+    const analyzed = analyzeDtrDocument({
+      batchId: 'b-real',
+      pageId: 'p-real',
+      ocrResult: {
+        engineName: 'tesseract_local',
+        fullText: realTesseractText,
+        words: [],
+        averageConfidence: 78,
+        processingTimeMs: 900,
+      },
+      isTwoUp: true,
+      savedTemplates: templates,
+    });
+
+    expect(analyzed.documentType).toBe('csc_form_48');
+    expect(analyzed.employeeName).toBe('VAPOR, RAYMART E.');
+    expect(analyzed.detectedMonth).toBe(10);
+    expect(analyzed.detectedYear).toBe(2026);
+    expect(analyzed.entries.length).toBe(15);
+    expect(analyzed.entries[0].workDate).toBe('2026-10-01');
+    expect(analyzed.entries[2].workDate).toBe('2026-10-03');
+    expect(analyzed.entries[2].undertimeMinutes).toBe(7);
+    expect(analyzed.entries[3].isWeekendOrHoliday).toBe(true);
+    expect(analyzed.entries[4].overtimeHours).toBe(7);
+    expect(analyzed.entries[14].workDate).toBe('2026-10-15');
+  });
 });

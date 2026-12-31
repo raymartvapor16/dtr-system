@@ -34,11 +34,22 @@ export class TesseractLocalOcrEngine implements OcrEngine {
 
     try {
       await worker.setParameters({
-        tessedit_pageseg_mode: Tesseract.PSM.AUTO,
+        tessedit_pageseg_mode: Tesseract.PSM.SINGLE_BLOCK,
         preserve_interword_spaces: '1',
       });
 
-      const result = await worker.recognize(imageDataUrl, {}, { blocks: true });
+      let result = await worker.recognize(imageDataUrl, {}, { blocks: true });
+      // If SINGLE_BLOCK extracted very little text, retry with SPARSE_TEXT (useful for loose/handwritten cards)
+      if ((result.data.text ?? '').trim().length < 40) {
+        await worker.setParameters({
+          tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
+          preserve_interword_spaces: '1',
+        });
+        const retry = await worker.recognize(imageDataUrl, {}, { blocks: true });
+        if ((retry.data.text ?? '').trim().length > (result.data.text ?? '').trim().length) {
+          result = retry;
+        }
+      }
       const words: OcrWord[] = [];
 
       const blocks = result.data.blocks ?? [];

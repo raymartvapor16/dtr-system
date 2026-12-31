@@ -597,6 +597,19 @@ function mergeBoundingBoxes(words: OcrWord[]): BoundingBox | undefined {
   };
 }
 
+function cleanTokenForTime(raw: string): string {
+  return raw
+    .replace(/^[\[\]|()~—–_•©]+|[\[\]|()~—–_•©]+$/g, '')
+    .replace(/^@(?=\d)/, '0')
+    .replace(/^[oO](?=\d[:.;]\d{2})/, '0')
+    .trim();
+}
+
+function looksLikeTimeToken(raw: string): boolean {
+  const c = cleanTokenForTime(raw);
+  return /^\d{1,2}[:.;]\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?$/i.test(c);
+}
+
 function analyzeSpatialOcrWords(args: {
   batchId: string;
   pageId: string;
@@ -608,17 +621,41 @@ function analyzeSpatialOcrWords(args: {
   payrollPeriodLabel: string;
   manualColumnOverrides?: DetectedColumn[];
 }): AnalyzedDocumentResult {
-  const { batchId, pageId, words, docType, matchedTemplate, meta, payrollPeriodLabel, manualColumnOverrides } = args;
-  const lines = groupWordsIntoLines(words);
+  const { batchId, pageId, words, fullText, docType, matchedTemplate, meta, payrollPeriodLabel, manualColumnOverrides } = args;
 
-  // Step 1: Detect the table header line (e.g., "Day | Arrival | Departure | Arrival | Departure | Hours | Min.")
+  // If an OCR engine returned fullText without word boxes, synthesize line-level OcrWords so we still extract every row!
+  let workingWords = words;
+  if (workingWords.length === 0 && fullText.trim().length > 0) {
+    const textLines = fullText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    workingWords = [];
+    textLines.forEach((lineStr, lIdx) => {
+      const tokens = lineStr.trim().split(/\s+/);
+      const y = (lIdx + 1) / Math.max(1, textLines.length + 2);
+      tokens.forEach((tok, tIdx) => {
+        workingWords.push({
+          text: tok,
+          confidence: 75,
+          bbox: {
+            x: tIdx / Math.max(1, tokens.length + 1),
+            y,
+            width: 0.12,
+            height: 0.02,
+          },
+        });
+      });
+    });
+  }
+
+  const lines = groupWordsIntoLines(workingWords);
+
+  // Step 1: Detect the table header line (e.g., "Day | Arrival | Departure | Arrival | Departure | Under time")
   let headerLineIdx = -1;
   let bestScore = 0;
 
   for (let i = 0; i < Math.min(lines.length, 25); i++) {
     const lineText = lines[i].words.map((w) => w.text).join(' ');
     const matches = lineText.match(
-      /\b(day|date|arrival|departure|am|pm|in|out|time|overtime|undertime|hours|min|minutes|total)\b/gi
+      /\b(day|date|arr\w*|dep\w*|am|pm|in|out|time|overtime|under\w*|hours|min|minutes|total)\b/gi
     );
     const score = matches ? matches.length : 0;
     if (score >= 2 && score >= bestScore) {
@@ -633,7 +670,7 @@ function analyzeSpatialOcrWords(args: {
   if (manualColumnOverrides && manualColumnOverrides.length > 0) {
     detectedColumns = manualColumnOverrides;
   } else if (headerLineIdx >= 0) {
-    const headerWords = lines[headerLineIdx].words;
+    const headerWords = lines[headerLineIdx].words.filter((w) => /[A-Za-z]{2,}/.test(w.text));
     const seen = new Set<CanonicalColumnKey>();
     detectedColumns = headerWords.map((w, idx) => {
       const mapped = mapHeaderLabelToCanonical(w.text, idx, seen, matchedTemplate);
@@ -657,14 +694,13 @@ function analyzeSpatialOcrWords(args: {
       };
     });
   } else {
-    // Fallback adaptive column bands for CSC Form 48 / standard 4-punch forms
     detectedColumns = [
-      { index: 0, rawHeader: 'Day / Date', mappedTo: 'day', confidence: 75, needsManualMapping: false, xStart: 0.0, xEnd: 0.14 },
-      { index: 1, rawHeader: 'AM In', mappedTo: 'am_in', confidence: 72, needsManualMapping: false, xStart: 0.14, xEnd: 0.31 },
-      { index: 2, rawHeader: 'AM Out', mappedTo: 'am_out', confidence: 72, needsManualMapping: false, xStart: 0.31, xEnd: 0.48 },
-      { index: 3, rawHeader: 'PM In', mappedTo: 'pm_in', confidence: 72, needsManualMapping: false, xStart: 0.48, xEnd: 0.65 },
-      { index: 4, rawHeader: 'PM Out', mappedTo: 'pm_out', confidence: 72, needsManualMapping: false, xStart: 0.65, xEnd: 0.82 },
-      { index: 5, rawHeader: 'Overtime / Undertime', mappedTo: 'overtime', confidence: 60, needsManualMapping: true, xStart: 0.82, xEnd: 1.0 },
+      { index: 0, rawHeader: 'Day / Date', mappedTo: 'day', confidence: 75, needsManualMapping: false, xStart: 0.0, xEnd: 0.16 },
+      { index: 1, rawHeader: 'AM In', mappedTo: 'am_in', confidence: 72, needsManualMapping: false, xStart: 0.16, xEnd: 0.34 },
+      { index: 2, rawHeader: 'AM Out', mappedTo: 'am_out', confidence: 72, needsManualMapping: false, xStart: 0.34, xEnd: 0.52 },
+      { index: 3, rawHeader: 'PM In', mappedTo: 'pm_in', confidence: 72, needsManualMapping: false, xStart: 0.52, xEnd: 0.70 },
+      { index: 4, rawHeader: 'PM Out', mappedTo: 'pm_out', confidence: 72, needsManualMapping: false, xStart: 0.70, xEnd: 0.86 },
+      { index: 5, rawHeader: 'Undertime', mappedTo: 'undertime_minutes', confidence: 65, needsManualMapping: false, xStart: 0.86, xEnd: 1.0 },
     ];
   }
 
@@ -677,11 +713,11 @@ function analyzeSpatialOcrWords(args: {
     const lineText = line.words.map((w) => w.text).join(' ').trim();
     if (!lineText) continue;
 
-    // Stop when reaching footer certification text (e.g. "I CERTIFY on my honor...", "TOTAL", "VERIFIED")
-    if (/\b(I\s*CERTIFY|CERTIFY\s*ON\s*MY\s*HONOR|VERIFIED\s*AS\s*TO|SIGNATURE|IN\s*CHARGE)\b/i.test(lineText)) {
-      break;
+    // Stop when reaching footer certification text
+    if (/\b(I\s*CERTIFY|CERTIFY\s*ON\s*MY\s*HONOR|VERIFIED\s*AS\s*TO|SIGNATURE|IN\s*CHARGE|TOTAL)\b/i.test(lineText)) {
+      if (entries.length > 0) break;
+      continue;
     }
-    if (/^TOTAL\b/i.test(lineText)) continue;
 
     const bucketWords = new Map<CanonicalColumnKey, OcrWord[]>();
     for (const w of line.words) {
@@ -696,86 +732,106 @@ function analyzeSpatialOcrWords(args: {
       }
     }
 
-    // Fallback: if column headers weren't aligned cleanly, try regex extraction from the line tokens
-    let dateWords = bucketWords.get('date') ?? bucketWords.get('day') ?? [];
-    if (dateWords.length === 0 && line.words.length > 0) {
-      const first = line.words[0];
-      if (/^(\d{1,2}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})$/.test(first.text)) {
-        dateWords = [first];
+    // Collect all time tokens on this line (cleaning border artifacts like |, [, ], @, o7:26)
+    const timeTokensInLine: Array<{ word: OcrWord; cleaned: string }> = [];
+    for (let wi = 0; wi < line.words.length; wi++) {
+      const w = line.words[wi];
+      const cleaned = cleanTokenForTime(w.text);
+      if (looksLikeTimeToken(cleaned)) {
+        const nextW = line.words[wi + 1];
+        const nextText = nextW ? cleanTokenForTime(nextW.text) : '';
+        if (/^(AM|PM)$/i.test(nextText)) {
+          timeTokensInLine.push({ word: w, cleaned: `${cleaned} ${nextText.toUpperCase()}` });
+          wi++;
+        } else {
+          timeTokensInLine.push({ word: w, cleaned });
+        }
       }
     }
 
-    const rawDateLabel = dateWords.map((w) => w.text).join(' ').trim();
-    const parsedDate = parseWorkDate(rawDateLabel, meta.month, meta.year);
     const isWeekendLine = /\b(saturday|sunday|holiday|rest\s*day)\b/i.test(lineText);
 
-    // Check if the line actually looks like an attendance row (valid date OR has at least one time token)
-    const timeTokensInLine = line.words.filter((w) => /^\d{1,2}[:.;]\d{2}/.test(w.text));
-    if (!parsedDate.valid && timeTokensInLine.length === 0) continue;
+    // Date / Day token
+    let dateWords = bucketWords.get('date') ?? bucketWords.get('day') ?? [];
+    if (dateWords.length === 0 && line.words.length > 0) {
+      const firstNumeric = line.words.find((w) => /^\d{1,2}$/.test(cleanTokenForTime(w.text)));
+      if (firstNumeric) dateWords = [firstNumeric];
+    }
 
-    let amInWords = bucketWords.get('am_in') ?? [];
-    let amOutWords = bucketWords.get('am_out') ?? [];
-    let pmInWords = bucketWords.get('pm_in') ?? [];
-    let pmOutWords = bucketWords.get('pm_out') ?? [];
+    const rawDateLabel = dateWords.map((w) => cleanTokenForTime(w.text)).join(' ').trim();
+    const parsedDate = parseWorkDate(rawDateLabel, meta.month, meta.year);
 
-    // If spatial buckets missed times but line has 2..4 clear time tokens, assign them sequentially
-    if (
-      amInWords.length === 0 &&
-      amOutWords.length === 0 &&
-      pmInWords.length === 0 &&
-      pmOutWords.length === 0 &&
-      timeTokensInLine.length >= 2 &&
-      !isWeekendLine
-    ) {
+    // Accept the row if it has at least 1 time token OR is a weekend row (Sunday/Saturday)
+    if (timeTokensInLine.length === 0 && !isWeekendLine) continue;
+
+    // Assign times: prefer spatial buckets if they contain valid time tokens, otherwise assign sequentially from timeTokensInLine!
+    const pickBucketTime = (key: CanonicalColumnKey): { words: OcrWord[]; text: string } => {
+      const ws = bucketWords.get(key) ?? [];
+      const joined = ws.map((w) => cleanTokenForTime(w.text)).join(' ').trim();
+      const m = joined.match(/\d{1,2}[:.;]\d{2}(?:\s*(?:AM|PM))?/i);
+      return m ? { words: ws, text: m[0] } : { words: [], text: '' };
+    };
+
+    let amInPick = pickBucketTime('am_in');
+    let amOutPick = pickBucketTime('am_out');
+    let pmInPick = pickBucketTime('pm_in');
+    let pmOutPick = pickBucketTime('pm_out');
+
+    const bucketHits = [amInPick.text, amOutPick.text, pmInPick.text, pmOutPick.text].filter(Boolean).length;
+    if (bucketHits < timeTokensInLine.length && !isWeekendLine) {
+      // Sequential fallback preserves all detected times on the row even if column X-boundaries drifted on a tilted photo!
       if (timeTokensInLine.length === 2) {
-        amInWords = [timeTokensInLine[0]];
-        pmOutWords = [timeTokensInLine[1]];
+        amInPick = { words: [timeTokensInLine[0].word], text: timeTokensInLine[0].cleaned };
+        pmOutPick = { words: [timeTokensInLine[1].word], text: timeTokensInLine[1].cleaned };
       } else if (timeTokensInLine.length === 3) {
-        amInWords = [timeTokensInLine[0]];
-        amOutWords = [timeTokensInLine[1]];
-        pmOutWords = [timeTokensInLine[2]];
-      } else {
-        amInWords = [timeTokensInLine[0]];
-        amOutWords = [timeTokensInLine[1]];
-        pmInWords = [timeTokensInLine[2]];
-        pmOutWords = [timeTokensInLine[3]];
+        // Determine whether AM In or PM Out is missing by checking the hour of the 1st token
+        const firstHour = parseInt(timeTokensInLine[0].cleaned.split(/[:.;]/)[0], 10);
+        if (firstHour >= 11) {
+          amOutPick = { words: [timeTokensInLine[0].word], text: timeTokensInLine[0].cleaned };
+          pmInPick = { words: [timeTokensInLine[1].word], text: timeTokensInLine[1].cleaned };
+          pmOutPick = { words: [timeTokensInLine[2].word], text: timeTokensInLine[2].cleaned };
+        } else {
+          amInPick = { words: [timeTokensInLine[0].word], text: timeTokensInLine[0].cleaned };
+          amOutPick = { words: [timeTokensInLine[1].word], text: timeTokensInLine[1].cleaned };
+          pmInPick = { words: [timeTokensInLine[2].word], text: timeTokensInLine[2].cleaned };
+        }
+      } else if (timeTokensInLine.length >= 4) {
+        amInPick = { words: [timeTokensInLine[0].word], text: timeTokensInLine[0].cleaned };
+        amOutPick = { words: [timeTokensInLine[1].word], text: timeTokensInLine[1].cleaned };
+        pmInPick = { words: [timeTokensInLine[2].word], text: timeTokensInLine[2].cleaned };
+        pmOutPick = { words: [timeTokensInLine[3].word], text: timeTokensInLine[3].cleaned };
       }
     }
 
-    const amInRaw = amInWords.map((w) => w.text).join(' ').trim();
-    const amOutRaw = amOutWords.map((w) => w.text).join(' ').trim();
-    const pmInRaw = pmInWords.map((w) => w.text).join(' ').trim();
-    const pmOutRaw = pmOutWords.map((w) => w.text).join(' ').trim();
+    const pAmIn = parseDtrTime(amInPick.text, 'am_in');
+    const pAmOut = parseDtrTime(amOutPick.text, 'am_out');
+    const pPmIn = parseDtrTime(pmInPick.text, 'pm_in');
+    const pPmOut = parseDtrTime(pmOutPick.text, 'pm_out');
 
-    const pAmIn = parseDtrTime(amInRaw, 'am_in');
-    const pAmOut = parseDtrTime(amOutRaw, 'am_out');
-    const pPmIn = parseDtrTime(pmInRaw, 'pm_in');
-    const pPmOut = parseDtrTime(pmOutRaw, 'pm_out');
-
-    const amIn = pAmIn.valid ? pAmIn.display12h : amInRaw;
-    const amOut = pAmOut.valid ? pAmOut.display12h : amOutRaw;
-    const pmIn = pPmIn.valid ? pPmIn.display12h : pmInRaw;
-    const pmOut = pPmOut.valid ? pPmOut.display12h : pmOutRaw;
+    const amIn = pAmIn.valid ? pAmIn.display12h : amInPick.text;
+    const amOut = pAmOut.valid ? pAmOut.display12h : amOutPick.text;
+    const pmIn = pPmIn.valid ? pPmIn.display12h : pmInPick.text;
+    const pmOut = pPmOut.valid ? pPmOut.display12h : pmOutPick.text;
 
     const hours = calculateWorkedHours(amIn, amOut, pmIn, pmOut);
 
-    const avgWordsConf = (ws: OcrWord[], fallback = 100) =>
+    const avgWordsConf = (ws: OcrWord[], fallback = 85) =>
       ws.length > 0 ? Math.round(ws.reduce((s, x) => s + x.confidence, 0) / ws.length) : fallback;
 
     const fieldConfidences: FieldConfidenceMap = {
-      workDate: parsedDate.valid ? avgWordsConf(dateWords, 85) : 35,
-      amIn: amInRaw ? (pAmIn.valid ? avgWordsConf(amInWords, 80) : 35) : 100,
-      amOut: amOutRaw ? (pAmOut.valid ? avgWordsConf(amOutWords, 80) : 35) : 100,
-      pmIn: pmInRaw ? (pPmIn.valid ? avgWordsConf(pmInWords, 80) : 35) : 100,
-      pmOut: pmOutRaw ? (pPmOut.valid ? avgWordsConf(pmOutWords, 80) : 35) : 100,
+      workDate: parsedDate.valid ? avgWordsConf(dateWords, 85) : 45,
+      amIn: amInPick.text ? (pAmIn.valid ? avgWordsConf(amInPick.words, 80) : 35) : 100,
+      amOut: amOutPick.text ? (pAmOut.valid ? avgWordsConf(amOutPick.words, 80) : 35) : 100,
+      pmIn: pmInPick.text ? (pPmIn.valid ? avgWordsConf(pmInPick.words, 80) : 35) : 100,
+      pmOut: pmOutPick.text ? (pPmOut.valid ? avgWordsConf(pmOutPick.words, 80) : 35) : 100,
     };
 
     const activeScores = [
       fieldConfidences.workDate ?? 80,
-      ...(amInRaw ? [fieldConfidences.amIn ?? 80] : []),
-      ...(amOutRaw ? [fieldConfidences.amOut ?? 80] : []),
-      ...(pmInRaw ? [fieldConfidences.pmIn ?? 80] : []),
-      ...(pmOutRaw ? [fieldConfidences.pmOut ?? 80] : []),
+      ...(amInPick.text ? [fieldConfidences.amIn ?? 80] : []),
+      ...(amOutPick.text ? [fieldConfidences.amOut ?? 80] : []),
+      ...(pmInPick.text ? [fieldConfidences.pmIn ?? 80] : []),
+      ...(pmOutPick.text ? [fieldConfidences.pmOut ?? 80] : []),
     ];
     const rowScore = Math.round(
       activeScores.reduce((a, b) => a + b, 0) / Math.max(1, activeScores.length)
@@ -784,17 +840,17 @@ function analyzeSpatialOcrWords(args: {
     const boundingBoxes: FieldBoundingBoxMap = {
       row: mergeBoundingBoxes(line.words),
       workDate: mergeBoundingBoxes(dateWords),
-      amIn: mergeBoundingBoxes(amInWords),
-      amOut: mergeBoundingBoxes(amOutWords),
-      pmIn: mergeBoundingBoxes(pmInWords),
-      pmOut: mergeBoundingBoxes(pmOutWords),
+      amIn: mergeBoundingBoxes(amInPick.words),
+      amOut: mergeBoundingBoxes(amOutPick.words),
+      pmIn: mergeBoundingBoxes(pmInPick.words),
+      pmOut: mergeBoundingBoxes(pmOutPick.words),
     };
 
     const utMinWords = bucketWords.get('undertime_minutes') ?? [];
-    const utMinRaw = utMinWords.map((w) => w.text).join(' ').trim();
+    const utMinRaw = utMinWords.map((w) => cleanTokenForTime(w.text)).join(' ').trim();
     const parsedPrintedUt = parseInt(utMinRaw, 10);
     const undertimeMinutes =
-      !Number.isNaN(parsedPrintedUt) && parsedPrintedUt > 0
+      !Number.isNaN(parsedPrintedUt) && parsedPrintedUt > 0 && parsedPrintedUt <= 480
         ? parsedPrintedUt
         : hours.undertimeMinutes;
 
@@ -824,6 +880,45 @@ function analyzeSpatialOcrWords(args: {
       validationIssues: [],
       notes: isWeekendLine ? 'Weekend / Rest Day' : '',
     });
+  }
+
+  // Step 4: Sequential Day-Number Anchor & Repair for CSC Form 48 / monthly day-numbered forms
+  // Fixes OCR border nicks on Day numbers (e.g. "1" -> "4", "13" -> "43") using majority sequence alignment
+  if (docType === 'csc_form_48' && entries.length >= 3) {
+    // Find best offset `startDay` (typically 1 or 16) where `entries[idx]` matches `startDay + idx`
+    let bestStartDay = 1;
+    let bestMatches = -1;
+    for (const candidateStart of [1, 16]) {
+      let matches = 0;
+      entries.forEach((e, idx) => {
+        const expectedDay = candidateStart + idx;
+        const parsedDay = parseInt(e.rawDateLabel, 10);
+        if (parsedDay === expectedDay) matches += 2;
+        // Also bonus if a weekend row aligns with actual Saturday/Sunday in that month/year!
+        if (e.isWeekendOrHoliday) {
+          const check = parseWorkDate(String(expectedDay), meta.month, meta.year);
+          if (check.dayOfWeek === 'Sunday' || check.dayOfWeek === 'Saturday') matches += 2;
+        }
+      });
+      if (matches > bestMatches) {
+        bestMatches = matches;
+        bestStartDay = candidateStart;
+      }
+    }
+
+    if (bestMatches >= 2) {
+      entries.forEach((e, idx) => {
+        const expectedDay = bestStartDay + idx;
+        if (expectedDay >= 1 && expectedDay <= 31) {
+          const anchored = parseWorkDate(String(expectedDay), meta.month, meta.year);
+          if (anchored.valid) {
+            e.workDate = anchored.isoDate;
+            e.dayOfWeek = anchored.dayOfWeek;
+            e.rawDateLabel = String(expectedDay);
+          }
+        }
+      });
+    }
   }
 
   return {

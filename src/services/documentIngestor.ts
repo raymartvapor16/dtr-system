@@ -252,7 +252,7 @@ export async function ingestDocumentFile(
           processingTimeMs: 25,
         };
       } else {
-        ocrResult = await ocrEngine.recognize(pre.processedDataUrl, (pct, msg) => {
+        ocrResult = await ocrEngine.recognize(pre.ocrDataUrl, (pct, msg) => {
           onProgress?.(pct, `Page ${pageNum}/${pdf.numPages}: ${msg}`);
         });
       }
@@ -276,11 +276,11 @@ export async function ingestDocumentFile(
   }
 
   // 3. IMAGE FILES (JPG, JPEG, PNG, WEBP)
-  onProgress?.(10, `Preprocessing image ${file.name}...`);
+  onProgress?.(10, `Preprocessing image & removing table gridlines for ${file.name}...`);
   const originalDataUrl = await fileToDataUrl(file);
   const pre = await preprocessImageDataUrl(originalDataUrl, preprocessing);
   const ocrEngine = createOcrEngine(ocrConfig);
-  const ocrResult = await ocrEngine.recognize(pre.processedDataUrl, onProgress);
+  const ocrResult = await ocrEngine.recognize(pre.ocrDataUrl, onProgress);
 
   return [
     {

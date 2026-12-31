@@ -15,6 +15,8 @@ export const DEFAULT_PREPROCESSING: PreprocessingConfig = {
 export interface PreprocessedImageResult {
   originalDataUrl: string;
   processedDataUrl: string;
+  /** High-contrast gridline-removed image optimized specifically for OCR engines */
+  ocrDataUrl: string;
   width: number;
   height: number;
   detectedTwoUp: boolean;
@@ -267,13 +269,150 @@ export async function preprocessImageDataUrl(
   }
 
   oCtx.putImageData(outData, 0, 0);
+  const processedDataUrl = outCanvas.toDataURL('image/png');
+
+  // Step 5: Generate OCR-optimized image (adaptive local threshold + table gridline removal)
+  // This prevents heavy ruled table borders (like CSC Form 48) from blinding Tesseract!
+  const ocrDataUrl = buildGridRemovedOcrDataUrl(outCanvas);
 
   return {
     originalDataUrl,
-    processedDataUrl: outCanvas.toDataURL('image/png'),
+    processedDataUrl,
+    ocrDataUrl,
     width: cropW,
     height: cropH,
     detectedTwoUp,
     detectedBounds: bounds,
   };
+}
+
+/**
+ * Produces an OCR-optimized black-on-white image using fast integral-image adaptive thresholding
+ * (handles phone photo shadows & colored highlighters) followed by horizontal & vertical table
+ * gridline suppression so Tesseract reads ruled DTR cells accurately.
+ */
+function buildGridRemovedOcrDataUrl(sourceCanvas: HTMLCanvasElement): string {
+  const srcW = sourceCanvas.width;
+  const srcH = sourceCanvas.height;
+  // Target ~1200px width for crisp Tesseract digit height (~24-40px)
+  const targetW = Math.min(1400, Math.max(900, srcW));
+  const scale = targetW / Math.max(1, srcW);
+  const nw = Math.round(srcW * scale);
+  const nh = Math.round(srcH * scale);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = nw;
+  canvas.height = nh;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return sourceCanvas.toDataURL('image/png');
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(sourceCanvas, 0, 0, nw, nh);
+
+  const imgData = ctx.getImageData(0, 0, nw, nh);
+  const px = imgData.data;
+
+  // Grayscale array + integral image (summed-area table)
+  const gray = new Uint8Array(nw * nh);
+  const sat = new Int32Array((nw + 1) * (nh + 1));
+  const stride = nw + 1;
+
+  for (let y = 0; y < nh; y++) {
+    let rowSum = 0;
+    const yOff = y * nw;
+    const satRow = (y + 1) * stride;
+    const satPrev = y * stride;
+    for (let x = 0; x < nw; x++) {
+      const i4 = (yOff + x) * 4;
+      const g = Math.round(0.299 * px[i4] + 0.587 * px[i4 + 1] + 0.114 * px[i4 + 2]);
+      gray[yOff + x] = g;
+      rowSum += g;
+      sat[satRow + x + 1] = sat[satPrev + x + 1] + rowSum;
+    }
+  }
+
+  // Adaptive local thresholding (radius = 18px)
+  const rad = 18;
+  const bin = new Uint8Array(nw * nh); // 1 = dark ink
+  for (let y = 0; y < nh; y++) {
+    const y0 = Math.max(0, y - rad);
+    const y1 = Math.min(nh, y + rad + 1);
+    const satY0 = y0 * stride;
+    const satY1 = y1 * stride;
+    const yOff = y * nw;
+    for (let x = 0; x < nw; x++) {
+      const x0 = Math.max(0, x - rad);
+      const x1 = Math.min(nw, x + rad + 1);
+      const area = (y1 - y0) * (x1 - x0);
+      const mean = (sat[satY1 + x1] - sat[satY0 + x1] - sat[satY1 + x0] + sat[satY0 + x0]) / area;
+      if (gray[yOff + x] < mean - 14) {
+        bin[yOff + x] = 1;
+      }
+    }
+  }
+
+  // Erase long horizontal & vertical runs (>= 65px) which represent table gridlines
+  const erase = new Uint8Array(nw * nh);
+  const minLineLen = Math.max(55, Math.round(nw * 0.055));
+
+  // Horizontal runs
+  for (let y = 0; y < nh; y++) {
+    const yOff = y * nw;
+    let run = 0;
+    let start = 0;
+    for (let x = 0; x <= nw; x++) {
+      const isInk = x < nw && bin[yOff + x] === 1;
+      if (isInk) {
+        if (run === 0) start = x;
+        run++;
+      } else {
+        if (run >= minLineLen) {
+          for (let xx = start; xx < x; xx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+              const yy = y + dy;
+              if (yy >= 0 && yy < nh) erase[yy * nw + xx] = 1;
+            }
+          }
+        }
+        run = 0;
+      }
+    }
+  }
+
+  // Vertical runs
+  for (let x = 0; x < nw; x++) {
+    let run = 0;
+    let start = 0;
+    for (let y = 0; y <= nh; y++) {
+      const isInk = y < nh && bin[y * nw + x] === 1;
+      if (isInk) {
+        if (run === 0) start = y;
+        run++;
+      } else {
+        if (run >= minLineLen) {
+          for (let yy = start; yy < y; yy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const xx = x + dx;
+              if (xx >= 0 && xx < nw) erase[yy * nw + xx] = 1;
+            }
+          }
+        }
+        run = 0;
+      }
+    }
+  }
+
+  // Write clean black-on-white pixels back
+  for (let i = 0; i < nw * nh; i++) {
+    const val = bin[i] === 1 && erase[i] === 0 ? 0 : 255;
+    const i4 = i * 4;
+    px[i4] = val;
+    px[i4 + 1] = val;
+    px[i4 + 2] = val;
+    px[i4 + 3] = 255;
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  return canvas.toDataURL('image/png');
 }
